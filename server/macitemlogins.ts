@@ -14,7 +14,7 @@ import { writeFileAtomic } from '../kit/lib/writeatomic.cjs';
 import path from 'node:path';
 import { type ItemChange, type ReleaseItem, changeLines, cleanChange, readChange, readRelease, sameItem } from './itemlogins.ts';
 import { hostMatch, siteOf } from './sitelogins.ts';
-import { type CardMeta, type CardSecrets, type ItemMeta, type ItemSecrets, sameVaultName, slugOf } from './onepass.ts';
+import { type CardMeta, type CardSecrets, type ItemMeta, type ItemSecrets, slugOf, vaultClash } from './onepass.ts';
 import * as vs from './vaultsdk.ts';
 import { PAUSE_MS, limited, offline } from './vaulterrors.ts';
 import { trustedPhoneKey } from './macguardmac.ts';
@@ -62,7 +62,7 @@ const pausedNote = (name: string, slug: string) => `${name}: 1Password rate limi
 type VaultRef = { name: string; account: string; role?: 'item' | 'free'; title?: string; addedAt?: number };
 type VaultToken = VaultRef & { token: string };
 type Saved = { vaults: VaultRef[] };
-function loadVaults(): Saved {
+export function loadVaults(): Saved {
   try {
     const v = JSON.parse(fs.readFileSync(tokensFile(), 'utf8')) as Saved;
     return { vaults: Array.isArray(v.vaults) ? v.vaults.filter((x) => typeof x?.name === 'string').map((x) => ({ name: x.name, account: String(x.account ?? ''), role: x.role === 'free' ? ('free' as const) : ('item' as const), ...(typeof x.title === 'string' && x.title && x.title !== x.name ? { title: x.title.slice(0, 100) } : {}), ...(typeof x.addedAt === 'number' ? { addedAt: x.addedAt } : {}) })) : [] };
@@ -100,21 +100,13 @@ function helperCall(cmd: string, input: Record<string, unknown>): Promise<Record
 // list) is used for nothing. The Keychain entry is named "<account>/<slug>" (older setups: "<slug>").
 const keychainName = (v: VaultRef) => `${v.account}/${slugOf(v.name)}`;
 const sameSlug = (slug: string) => loadVaults().vaults.filter((x) => slugOf(x.name) === slug);
-/** Why the setup may not put `v` here, or null: another vault here has its id (`slugOf`), and one id holds one token. */
-export function setupClash(v: VaultRef): string | null {
-  const same = sameSlug(slugOf(v.name));
-  const other = same.find((x) => x.account !== v.account);
-  if (other) return `"${other.name}" (${other.account}) is set up here already and has the same name as "${v.name}" (${v.account}). Dreamshift knows vaults by name: rename one of them in 1Password, then run the setup again.`;
-  // Every name in Cyrillic, Japanese, … gives the id "vault". `title`: the same vault, renamed in 1Password since.
-  const had = same.find((x) => !sameVaultName(x.name, v.name) && !sameVaultName(x.title ?? '', v.name));
-  if (had) return `"${had.title ?? had.name}" is set up here already with the same id as "${v.name}" (${slugOf(v.name)}). Rename "${v.name}" in 1Password, or remove "${had.title ?? had.name}" in Settings › Passwords and keys, then run the setup again.`;
-  return null;
-}
 /** Adds or replaces a vault (the setup script): its token into the Keychain, its name into the list. */
 export async function putToken(v: VaultToken): Promise<void> {
   const slug = slugOf(v.name);
-  const clash = setupClash(v);
-  if (clash) throw new Error(clash);
+  const clash = sameSlug(slug).find((x) => x.account !== v.account);
+  if (clash) throw new Error(`"${clash.name}" (${clash.account}) is set up here already and has the same name as "${v.name}" (${v.account}). Dreamshift knows vaults by name: rename one of them in 1Password, then run the setup again.`);
+  const other = loadVaults().vaults.find((x) => vaultClash(x, v.name));
+  if (other) throw new Error(`"${other.title ?? other.name}" is set up here already with the same id as "${v.name}" (${slug}). Rename "${v.name}" in 1Password, or remove "${other.title ?? other.name}" first, then run the setup again.`);
   const r = await helperCall('token-put', { name: keychainName(v), token: v.token });
   if (r.ok !== true) throw new Error(String(r.error ?? 'The Keychain refused the token.'));
   const s = loadVaults();

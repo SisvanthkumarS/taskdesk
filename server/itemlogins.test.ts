@@ -393,14 +393,6 @@ test('vault ids: every case of web/vaultslug.cases.json (the desktop app, iPhone
   for (const c of slugs) assert.equal(slugOf(c.name), c.slug, JSON.stringify(c.name));
 });
 
-test('a vault whose name only gives the same id is another vault, not the same one set up again', async () => {
-  const { slugOf, sameVaultName } = await import('./onepass.ts');
-  assert.equal(slugOf('Личное'), slugOf('Работа'));
-  assert.equal(sameVaultName('Личное', 'Работа'), false);
-  assert.equal(sameVaultName('Privat', ' privat '), true);
-  assert.equal(sameVaultName('Личный', 'Личный'.normalize('NFD')), true);
-});
-
 // ---------- what is shown is what is signed (review of #367, 28.11.) ----------
 
 const restoreMac = () => {
@@ -529,13 +521,16 @@ test('two vaults of the same name in two 1Password accounts do not mix on the Ma
   restoreMac();
 });
 
-test('a vault whose name only gives another vault\'s id does not replace it on the Mac', async () => {
-  const saved = (title?: string) => fs.writeFileSync(process.env.TASKDESK_LOGINS_TOKENS!, JSON.stringify({ vaults: [{ name: 'Личное', account: 'my.1password.eu', role: 'item', title }] }));
-  saved();
+test('a vault whose name only gives another vault\'s id never replaces it; the same vault set up again does', async () => {
+  const { vaultClash } = await import('./onepass.ts');
+  assert.equal(vaultClash({ name: 'Личное' }, 'Работа'), true);
+  assert.equal(vaultClash({ name: 'Work (old)' }, 'Work old'), true);
+  assert.equal(vaultClash({ name: 'Work', slug: 'privat' }, 'Privat'), true, 'renamed since: it keeps its id');
+  assert.equal(vaultClash({ name: 'Личное' }, 'Work'), false, 'another id');
+  assert.equal(vaultClash({ name: 'Личный' }, ` ${'личный'.normalize('NFD')}`), false, 'the same name');
+  assert.equal(vaultClash({ name: 'Личное', title: 'Работа' }, 'Работа'), false, 'the same vault by its new name');
+  fs.writeFileSync(process.env.TASKDESK_LOGINS_TOKENS!, JSON.stringify({ vaults: [{ name: 'Личное', account: 'my.1password.eu', role: 'item' }] }));
   await assert.rejects(mac.putToken({ name: 'Работа', account: 'my.1password.eu', token: `ops_${'Z'.repeat(60)}`, role: 'item' }), /"Личное" is set up here already with the same id/);
-  assert.equal(mac.setupClash({ name: 'Личное', account: 'my.1password.eu' }), null, 'the same vault again: a new token');
-  saved('Работа');
-  assert.equal(mac.setupClash({ name: 'Работа', account: 'my.1password.eu' }), null, 'renamed in 1Password since: the same vault');
   restoreMac();
 });
 
